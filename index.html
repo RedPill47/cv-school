@@ -348,7 +348,7 @@ nav.chapters a.locked.active{background:#9aa4ab;color:#fff;border-color:#9aa4ab}
 <section class="chap" id="c-k6">
   <div class="kicker">Woche 3 · Kapitel 6</div>
   <h2>Mein CV</h2>
-  <p class="lead">Fülle die Felder aus. Rechts siehst du sofort deinen CV. Der Assistent zeigt dir, was noch fehlt. Alles wird automatisch online gespeichert, außer dem Foto.</p>
+  <p class="lead">Fülle die Felder aus. Rechts siehst du sofort deinen CV. Der Assistent zeigt dir, was noch fehlt. Alles wird automatisch online gespeichert, auch das Foto.</p>
   <div class="row" style="margin-bottom:12px">
     <button class="btn" id="pdfBtn">Als PDF herunterladen</button>
     <label class="switch"><input type="checkbox" id="hideContact"> Kontaktdaten verbergen (für die Präsentation)</label>
@@ -379,7 +379,7 @@ nav.chapters a.locked.active{background:#9aa4ab;color:#fff;border-color:#9aa4ab}
           <div><label class="f">Permis de conduire</label><input type="text" data-cv="permis" placeholder="/"></div>
         </div>
         <label class="f">Photo (freiwillig, nur Passfoto)</label>
-        <p class="hint" style="margin:0 0 6px">Das Foto bleibt nur auf diesem Computer und wird nicht online gespeichert. Nach dem Abmelden ist es weg: Füge es vor dem PDF-Download wieder hinzu.</p>
+        <p class="hint" style="margin:0 0 6px">Das Foto wird mit deinem Dossier gespeichert und ist auch nach dem Abmelden noch da.</p>
         <div class="row"><input type="file" accept="image/*" id="photoIn" style="max-width:260px"><button class="btn ghost small" id="photoDel" type="button">Foto entfernen</button></div>
       </fieldset>
       <fieldset><legend>2 · Études et formations</legend>
@@ -934,9 +934,7 @@ show();
 var CFG=null, code=null, rev=0, S=null;
 var lastJson="", ver=0, savedVer=0, inflight=false, pushT=null, retryT=null, idleT=null, conflict=false;
 var BK="moncv-backup-", SK="moncv-code", PK="moncv-photo-";
-/* the photo never leaves this tab: kept in sessionStorage, stripped before saving */
-function remote(){var c=S.cv;if(!c||!c.photo)return S;var o=Object.assign({},S);o.cv=Object.assign({},c,{photo:""});return o;}
-function keepPhoto(){ls(function(){var ph=S.cv&&S.cv.photo;if(ph)sessionStorage.setItem(PK+code,ph);else sessionStorage.removeItem(PK+code);});}
+function remote(){return S;}
 function $(s){return document.querySelector(s);}
 function ls(fn){try{return fn();}catch(e){return null;}}
 function rpc(name,args,opt){
@@ -953,7 +951,7 @@ function writeBackup(){ls(function(){localStorage.setItem(BK+code,JSON.stringify
 function clearBackup(c){ls(function(){localStorage.removeItem(BK+(c||code));});}
 
 /* ---- saving ---- */
-function persist(){keepPhoto();var j=JSON.stringify(remote());if(j===lastJson)return;lastJson=j;ver++;writeBackup();status("Nicht gespeichert …","busy");clearTimeout(pushT);pushT=setTimeout(push,1200);}
+function persist(){var j=JSON.stringify(remote());if(j===lastJson)return;lastJson=j;ver++;writeBackup();status("Nicht gespeichert …","busy");clearTimeout(pushT);pushT=setTimeout(push,1200);}
 function push(){
   clearTimeout(pushT);clearTimeout(retryT);
   if(conflict||!code||ver===savedVer)return Promise.resolve();
@@ -1016,7 +1014,7 @@ function enter(r){
   var b=ls(function(){return JSON.parse(localStorage.getItem(BK+code)||"null");});
   var restored=false;
   if(b&&b.data&&b.rev===r.rev){S=b.data;restored=true;}else clearBackup();
-  if(S.cv){var ph=ls(function(){return sessionStorage.getItem(PK+code);});S.cv.photo=ph||"";}
+  ls(function(){sessionStorage.removeItem(PK+code);});  /* left over from when the photo stayed local */
   ls(function(){sessionStorage.setItem(SK,code);});
   $("#login").remove();
   $("#who").textContent=r.name+(r.klasse?" · "+r.klasse:"");

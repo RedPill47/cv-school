@@ -72,7 +72,7 @@ td.code{font-family:ui-monospace,monospace;font-weight:700;letter-spacing:.06em}
       <p class="hint">Vorname und Anfangsbuchstabe reichen. Der Name steht nur hier und oben im Dossier, damit der Schüler sieht, dass er im richtigen Heft ist.</p>
       <div class="row">
         <div><label for="klasse">Klasse</label><input id="klasse" placeholder="5P2" style="width:120px"></div>
-        <div><label for="days">Gültig (Tage)</label><input id="days" type="number" value="35" min="1" max="120" style="width:100px"></div>
+        <div><label for="until">Zugang bis</label><input id="until" type="date" style="width:160px"></div>
         <button class="btn" id="createBtn" style="align-self:flex-end">Codes erstellen</button>
       </div>
       <div class="fb" id="createFb"></div>
@@ -92,10 +92,10 @@ td.code{font-family:ui-monospace,monospace;font-weight:700;letter-spacing:.06em}
           <button class="btn ghost small" id="refreshBtn">Aktualisieren</button>
           <button class="btn ghost small" id="printBtn">Code-Zettel drucken</button>
           <button class="btn ghost small" id="csvBtn">Liste als CSV</button>
-          <button class="btn ghost small" id="extendBtn">Alle +7 Tage</button>
           <button class="btn danger small" id="wipeBtn">Alle löschen</button>
         </div>
       </div>
+      <div class="row" style="margin:10px 0 0;gap:8px;align-items:center"><span>Zugang verlängern bis</span><input id="expUntil" type="date" style="width:160px"><span>für</span><select id="expKlasse"></select><button class="btn ghost small" id="expBtn">Übernehmen</button></div>
       <div class="fb" id="listFb"></div>
       <div class="tw"><table><thead><tr><th>Name</th><th>Klasse</th><th>Code</th><th>Zuletzt gespeichert</th><th>Name im CV</th><th>Felder ausgefüllt</th><th>Löschen am</th><th></th></tr></thead><tbody id="list"></tbody></table></div>
       <p class="hint">Um das Dossier eines Schülers anzusehen, melde dich auf der Schülerseite mit seinem Code an (nur ansehen ändert nichts).</p>
@@ -146,7 +146,7 @@ function loadLocks(){
 function load(){
   loadLocks().catch(function(e){fb("#locksFb","bad",e.message);});
   return rpc("teacher_list",{p_secret:PW}).then(function(rows){
-    ROWS=rows||[];
+    ROWS=rows||[];fillExp();
     $("#count").textContent="("+ROWS.length+")";
     $("#list").innerHTML=ROWS.length?ROWS.map(function(r){
       return '<tr><td><b>'+esc(r.name)+'</b></td><td>'+esc(r.klasse)+'</td><td class="code">'+fmt(r.code)+'</td><td>'+date(r.updated_at,true)+'</td><td>'+esc(r.cv_name||"–")+'</td><td>'+r.cv_score+'</td><td>'+date(r.expires_at)+'</td><td><button class="btn danger small" data-del="'+r.code+'">×</button></td></tr>';
@@ -165,7 +165,8 @@ $("#loginForm").onsubmit=function(e){e.preventDefault();PW=$("#pw").value;fb("#l
 $("#createBtn").onclick=function(){
   var names=$("#names").value.split("\n").map(function(x){return x.trim();}).filter(Boolean);
   if(!names.length){fb("#createFb","bad","Bitte mindestens einen Namen eintragen.");return;}
-  rpc("teacher_create",{p_secret:PW,p_names:names,p_klasse:$("#klasse").value,p_days:+$("#days").value||35}).then(function(r){
+  var days=daysUntil($("#until").value);if(!days){fb("#createFb","bad","Bitte ein Datum zwischen morgen und in einem Jahr wählen.");return;}
+  rpc("teacher_create",{p_secret:PW,p_names:names,p_klasse:$("#klasse").value,p_days:days}).then(function(r){
     $("#names").value="";fb("#createFb","good",r.length+" Codes erstellt. Unten in der Liste, zum Verteilen: „Code-Zettel drucken“.");return load();
   }).catch(function(e){fb("#createFb","bad",e.message);});
 };
@@ -176,7 +177,17 @@ $("#csvBtn").onclick=function(){
   var csv="Name;Klasse;Code;Gültig bis\n"+ROWS.map(function(r){return [r.name,r.klasse,fmt(r.code),date(r.expires_at)].map(function(x){return '"'+String(x).replace(/"/g,'""')+'"';}).join(";");}).join("\n");
   var a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["﻿"+csv],{type:"text/csv"}));a.download="moncv-codes.csv";a.click();
 };
-$("#extendBtn").onclick=function(){rpc("teacher_extend",{p_secret:PW,p_days:7}).then(function(n){fb("#listFb","good",n+" Dossiers um 7 Tage verlängert.");return load();}).catch(function(e){fb("#listFb","bad",e.message);});};
+function iso(d){return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2);}
+function plus(n){var d=new Date();d.setDate(d.getDate()+n);return iso(d);}
+function daysUntil(v){if(!v)return 0;var t=new Date();t.setHours(0,0,0,0);var n=Math.round((new Date(v+"T00:00")-t)/864e5);return n>=1&&n<=365?n:0;}
+$("#until").value=plus(35);$("#until").min=plus(1);$("#until").max=plus(365);
+$("#expUntil").min=iso(new Date());$("#expUntil").max=plus(365);
+function fillExp(){var ks=[];ROWS.forEach(function(r){if(ks.indexOf(r.klasse)<0)ks.push(r.klasse);});var cur=$("#expKlasse").value;
+  $("#expKlasse").innerHTML='<option value="*">alle Klassen</option>'+ks.map(function(k){return '<option value="'+esc(k)+'">'+(k?"Klasse "+esc(k):"ohne Klasse")+'</option>';}).join("");
+  if(cur&&[].some.call($("#expKlasse").options,function(o){return o.value===cur;}))$("#expKlasse").value=cur;
+  if(!$("#expUntil").value){var m=ROWS.reduce(function(a,r){return r.expires_at>a?r.expires_at:a;},"");$("#expUntil").value=m?iso(new Date(new Date(m).getTime()+28*864e5)):plus(35);}}
+$("#expBtn").onclick=function(){var v=$("#expUntil").value,k=$("#expKlasse").value;if(!v){fb("#listFb","bad","Bitte ein Datum wählen.");return;}
+  rpc("teacher_set_expiry",{p_secret:PW,p_klasse:k==="*"?null:k,p_until:v}).then(function(n){fb("#listFb","good",n+" Dossiers gelten jetzt bis "+date(v+"T12:00")+".");return load();}).catch(function(e){fb("#listFb","bad",e.message);});};
 $("#wipeBtn").onclick=function(){var b=this;
   if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="Wirklich ALLE deine Dossiers löschen? Nochmal klicken";return;}
   rpc("teacher_delete",{p_secret:PW,p_code:"*"}).then(function(n){b.dataset.sure="";b.textContent="Alle löschen";fb("#listFb","good",n+" Dossiers gelöscht.");return load();}).catch(function(e){fb("#listFb","bad",e.message);});

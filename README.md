@@ -2,7 +2,7 @@
 
 Interaktives CV-Arbeitsheft (4 Wochen) für den Informatikraum. Jeder Schüler meldet sich mit einem
 persönlichen 8-stelligen Code an; seine Arbeit wird online gespeichert (Supabase) und ist an jedem
-Computer wieder da. Nach Ablauf (Standard 35 Tage) werden die Dossiers automatisch gelöscht.
+Computer wieder da. Nach Ablauf (Standard 35 Tage, auf der Lehrerseite bis zu einem Jahr verlängerbar) werden die Dossiers automatisch gelöscht.
 
 - **Schüler:** `https://redpill47.github.io/cv-school/`
 - **Lehrerin:** `https://redpill47.github.io/cv-school/lehrer.html`: Codes erstellen, Code-Zettel drucken, Fortschritt sehen, verlängern, löschen.
@@ -13,7 +13,7 @@ Computer wieder da. Nach Ablauf (Standard 35 Tage) werden die Dossiers automatis
   Wird dasselbe Dossier an zwei Computern gleichzeitig bearbeitet, fragt es, welcher Stand bleiben soll.
 - `lehrer.html`: Lehrerbereich (Passwort). Unter „Kapitel freigeben“ werden Kapitel pro Klasse geöffnet oder gesperrt
   (Schnellknöpfe „Woche 1“, „bis Woche 2“ …). Die Schülerseite fragt jede Minute nach, Änderungen wirken ohne neu anmelden.
-- Das CV-Foto bleibt nur im Browser-Tab des Schülers (sessionStorage) und wird nie online gespeichert.
+- Das CV-Foto wird mit dem Dossier gespeichert (verkleinert, ca. 30 KB) und mit ihm gelöscht.
 - `config.json`: Supabase-URL und öffentlicher (publishable) Schlüssel. Kein Geheimnis: die Tabellen sind per RLS gesperrt,
   Zugriff gibt es nur über die Funktionen in `supabase/schema.sql`, mit Schüler-Code bzw. Lehrer-Passwort.
 - `.github/workflows/deploy.yml`: veröffentlicht bei jedem Push auf `main` auf GitHub Pages.
