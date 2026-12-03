@@ -10,7 +10,8 @@
 --   * Jede Lehrerin hat ein eigenes Konto (Passwort, nur als bcrypt-Hash gespeichert)
 --     und sieht nur ihre eigenen Klassen und Schüler.
 --   * Jedes Dossier hat ein Ablaufdatum (Standard 35 Tage) und wird danach gelöscht.
---   * Das CV-Foto wird mit dem Dossier gespeichert und mit ihm gelöscht.
+--   * Das CV-Foto liegt in einer eigenen Spalte und wird mit dem Dossier gelöscht.
+--   * admin_export (vollständige Sicherung) braucht einen eigenen Backup-Schlüssel.
 
 create extension if not exists pgcrypto with schema extensions;
 
@@ -28,6 +29,7 @@ create table if not exists public.dossiers (
   name        text not null,
   klasse      text not null default '',
   data        jsonb not null default '{}'::jsonb,
+  photo       text,                      -- CV-Foto (data:-URL), getrennt gespeichert
   rev         integer not null default 0,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz,
@@ -44,10 +46,19 @@ create table if not exists public.chapter_locks (
   primary key (teacher_id, klasse)
 );
 
+-- Schlüssel für das nächtliche Backup (admin_export), nur als bcrypt-Hash.
+create table if not exists public.admin_keys (
+  id          serial primary key,
+  purpose     text not null,
+  key_hash    text not null,
+  created_at  timestamptz not null default now()
+);
+
 alter table public.teachers enable row level security;
+alter table public.admin_keys enable row level security;
 alter table public.dossiers enable row level security;
 alter table public.chapter_locks enable row level security;
-revoke all on public.teachers, public.dossiers, public.chapter_locks from anon, authenticated;
+revoke all on public.teachers, public.dossiers, public.chapter_locks, public.admin_keys from anon, authenticated;
 
 -- ---------- Funktionen ----------
 create or replace function public._norm_code(p text)
@@ -97,7 +108,6 @@ returns void language sql security definer set search_path = public as $$
    where not exists (select 1 from dossiers d where d.teacher_id = c.teacher_id and d.klasse = c.klasse)
 $$;
 
--- ----- Schüler -----
 create or replace function public.student_load(p_code text)
 returns json language plpgsql security definer set search_path = public as $$
 declare r dossiers;
@@ -108,7 +118,7 @@ begin
     return null;
   end if;
   return json_build_object('code', r.code, 'name', r.name, 'klasse', r.klasse,
-                           'data', r.data, 'rev', r.rev, 'expires_at', r.expires_at,
+                           'data', r.data, 'photo', r.photo, 'rev', r.rev, 'expires_at', r.expires_at,
                            'open', _open_for(r.teacher_id, r.klasse));
 end $$;
 
@@ -122,23 +132,37 @@ begin
   return json_build_object('open', _open_for(r.teacher_id, r.klasse));
 end $$;
 
--- Speichert nur, wenn p_rev der aktuelle Stand ist (sonst war das Dossier
--- inzwischen auf einem anderen Gerät offen). Gibt die neue rev zurück,
--- -1 bei Konflikt, null wenn der Code nicht (mehr) existiert.
+-- Das Foto steckt nicht in p_data. Ältere Seiten schicken es noch mit: dann wird es
+-- von dort in die Foto-Spalte übernommen.
 create or replace function public.student_save(p_code text, p_data jsonb, p_rev integer)
 returns integer language plpgsql security definer set search_path = public as $$
-declare new_rev integer;
+declare new_rev integer; has_photo boolean := coalesce(p_data->'cv' ? 'photo', false);
 begin
   if pg_column_size(p_data) > 600000 then
     raise exception 'Dossier zu groß' using errcode = '54000';
   end if;
-  update dossiers set data = p_data, rev = rev + 1, updated_at = now()
+  update dossiers set data = p_data #- '{cv,photo}',
+                      photo = case when has_photo then nullif(p_data#>>'{cv,photo}', '') else photo end,
+                      rev = rev + 1, updated_at = now()
    where code = _norm_code(p_code) and expires_at > now() and rev = p_rev
   returning rev into new_rev;
   if found then return new_rev; end if;
   if exists (select 1 from dossiers where code = _norm_code(p_code) and expires_at > now()) then
     return -1;
   end if;
+  return null;
+end $$;
+
+-- Foto setzen ('' = entfernen). true wenn gespeichert, null wenn der Code nicht gilt.
+create or replace function public.student_photo(p_code text, p_photo text)
+returns boolean language plpgsql security definer set search_path = public as $$
+begin
+  if p_photo is not null and p_photo <> '' and (length(p_photo) > 400000 or p_photo !~ '^data:image/(jpeg|png|webp);base64,') then
+    raise exception 'Ungültiges Foto' using errcode = '22023';
+  end if;
+  update dossiers set photo = nullif(p_photo, ''), updated_at = now()
+   where code = _norm_code(p_code) and expires_at > now();
+  if found then return true; end if;
   return null;
 end $$;
 
@@ -182,7 +206,7 @@ create or replace function public.teacher_get(p_secret text, p_code text)
 returns json language plpgsql security definer set search_path = public as $$
 declare tid integer := _teacher_id(p_secret);
 begin
-  return (select json_build_object('code', d.code, 'name', d.name, 'klasse', d.klasse, 'data', d.data, 'rev', d.rev)
+  return (select json_build_object('code', d.code, 'name', d.name, 'klasse', d.klasse, 'data', d.data, 'photo', d.photo, 'rev', d.rev)
             from dossiers d where d.code = _norm_code(p_code) and d.teacher_id = tid);
 end $$;
 
@@ -249,6 +273,22 @@ begin
   on conflict (teacher_id, klasse) do update set open_chapters = excluded.open_chapters, updated_at = now();
 end $$;
 
+-- Alles für die Sicherung. Nur mit dem Backup-Schlüssel (liegt auf dem Backup-Rechner).
+create or replace function public.admin_export(p_secret text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if p_secret is null or p_secret = '' or not exists
+     (select 1 from admin_keys where purpose = 'backup' and key_hash = crypt(p_secret, key_hash)) then
+    perform pg_sleep(1);
+    raise exception 'Kein Zugriff' using errcode = '28P01';
+  end if;
+  return json_build_object(
+    'exported_at', now(),
+    'teachers', (select coalesce(json_agg(t order by t.id), '[]') from teachers t),
+    'dossiers', (select coalesce(json_agg(d order by d.teacher_id, d.klasse, d.name), '[]') from dossiers d),
+    'chapter_locks', (select coalesce(json_agg(c), '[]') from chapter_locks c));
+end $$;
+
 -- ----- Wartung (täglich von GitHub Actions aufgerufen) -----
 -- Hält das kostenlose Supabase-Projekt wach (pausiert sonst nach 7 Tagen ohne
 -- Zugriff) und löscht abgelaufene Dossiers.
@@ -265,12 +305,13 @@ end $$;
 -- Nur diese Funktionen sind von außen aufrufbar.
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function public.student_load(text), public.student_open(text),
-  public.student_save(text, jsonb, integer), public.teacher_me(text),
+  public.student_save(text, jsonb, integer), public.student_photo(text, text), public.teacher_me(text),
   public.teacher_create(text, text[], text, integer), public.teacher_list(text),
   public.teacher_get(text, text), public.teacher_extend(text, integer),
   public.teacher_set_expiry(text, text, date),
   public.teacher_delete(text, text), public.teacher_locks_get(text),
-  public.teacher_locks_set(text, text, text[]), public.maintenance()
+  public.teacher_locks_set(text, text, text[]), public.maintenance(),
+  public.admin_export(text)
   to anon, authenticated;
 
 -- ---------- Lehrer-Konten verwalten (im Supabase SQL-Editor) ----------
@@ -280,3 +321,5 @@ grant execute on function public.student_load(text), public.student_open(text),
 --   update teachers set pw_hash = extensions.crypt('NEUES-PASSWORT', extensions.gen_salt('bf')) where name = 'Name';
 -- Konto löschen (löscht auch alle seine Schüler-Dossiers):
 --   delete from teachers where name = 'Name';
+-- Backup-Schlüssel setzen (Hash lokal erzeugen, das Geheimnis bleibt auf dem Backup-Rechner):
+--   insert into admin_keys(purpose, key_hash) values ('backup', '<bcrypt-Hash, $2a$...>');

@@ -934,7 +934,11 @@ show();
 var CFG=null, code=null, rev=0, S=null;
 var lastJson="", ver=0, savedVer=0, inflight=false, pushT=null, retryT=null, idleT=null, conflict=false;
 var BK="moncv-backup-", SK="moncv-code", PK="moncv-photo-";
-function remote(){return S;}
+var savedPhoto="", photoBusy=false, photoP=null, photoT=null;
+/* the photo is saved on its own (student_photo), only when it changes */
+function remote(){if(!S.cv)return S;var o=Object.assign({},S);o.cv=Object.assign({},S.cv);delete o.cv.photo;return o;}
+function curPhoto(){return (S&&S.cv&&S.cv.photo)||"";}
+function synced(){return ver===savedVer&&curPhoto()===savedPhoto;}
 function $(s){return document.querySelector(s);}
 function ls(fn){try{return fn();}catch(e){return null;}}
 function rpc(name,args,opt){
@@ -951,7 +955,7 @@ function writeBackup(){ls(function(){localStorage.setItem(BK+code,JSON.stringify
 function clearBackup(c){ls(function(){localStorage.removeItem(BK+(c||code));});}
 
 /* ---- saving ---- */
-function persist(){var j=JSON.stringify(remote());if(j===lastJson)return;lastJson=j;ver++;writeBackup();status("Nicht gespeichert …","busy");clearTimeout(pushT);pushT=setTimeout(push,1200);}
+function persist(noPhoto){if(!noPhoto&&curPhoto()!==savedPhoto)pushPhoto();var j=JSON.stringify(remote());if(j===lastJson)return;lastJson=j;ver++;writeBackup();status("Nicht gespeichert …","busy");clearTimeout(pushT);pushT=setTimeout(push,1200);}
 function push(){
   clearTimeout(pushT);clearTimeout(retryT);
   if(conflict||!code||ver===savedVer)return Promise.resolve();
@@ -962,7 +966,7 @@ function push(){
     if(r===null){status("Code abgelaufen","bad");showMsg("Dein Code ist abgelaufen oder wurde gelöscht. Deine letzten Änderungen konnten nicht gespeichert werden. Sprich mit deiner Lehrerin.");return;}
     if(r===-1){conflict=true;status("Konflikt","bad");showConflict();return;}
     rev=r;savedVer=v;
-    if(ver===savedVer){clearBackup();status("Gespeichert ✓ "+hhmm(),"ok");}
+    if(ver===savedVer){clearBackup();if(synced())status("Gespeichert ✓ "+hhmm(),"ok");}
     else{writeBackup();pushT=setTimeout(push,300);}
   }).catch(function(e){
     inflight=false;
@@ -970,11 +974,33 @@ function push(){
     retryT=setTimeout(push,5000);
   });
 }
-window.addEventListener("online",function(){push();});
+function pushPhoto(){
+  clearTimeout(photoT);
+  if(photoBusy)return photoP;
+  if(conflict||!code||curPhoto()===savedPhoto)return Promise.resolve();
+  photoBusy=true;var ph=curPhoto();status("Speichert …","busy");
+  return photoP=rpc("student_photo",{p_code:code,p_photo:ph}).then(function(r){
+    photoBusy=false;
+    if(r===null){status("Code abgelaufen","bad");return;}
+    savedPhoto=ph;
+    if(curPhoto()!==savedPhoto)return pushPhoto();
+    if(synced())status("Gespeichert ✓ "+hhmm(),"ok");
+  }).catch(function(e){
+    photoBusy=false;
+    if(e.status===400){status("Foto nicht gespeichert","bad");showMsg("Das Foto konnte nicht gespeichert werden. Versuche ein anderes Bild (JPG oder PNG).");savedPhoto=ph;return;}
+    status("Offline – wird gleich gespeichert","bad");photoT=setTimeout(pushPhoto,5000);
+  });
+}
+window.addEventListener("online",function(){push();pushPhoto();});
 window.addEventListener("beforeunload",function(e){
-  if(code&&ver!==savedVer&&!conflict){
-    var body=JSON.stringify({p_code:code,p_data:remote(),p_rev:rev});
-    if(body.length<60000)ls(function(){fetch((CFG.rest||CFG.url+"/rest/v1")+"/rpc/student_save",{method:"POST",keepalive:true,headers:{"apikey":CFG.key,"Content-Type":"application/json"},body:body});});
+  if(code&&S&&!conflict)persist(true);  /* picks up edits the app has not handed over yet (it waits 300 ms) */
+  if(code&&!synced()&&!conflict){
+    var url=(CFG.rest||CFG.url+"/rest/v1")+"/rpc/",h={"apikey":CFG.key,"Content-Type":"application/json"};
+    var bodies=[];
+    if(ver!==savedVer)bodies.push(["student_save",JSON.stringify({p_code:code,p_data:remote(),p_rev:rev})]);
+    if(curPhoto()!==savedPhoto)bodies.push(["student_photo",JSON.stringify({p_code:code,p_photo:curPhoto()})]);
+    /* browsers refuse keepalive requests over 64 KB in total */
+    var tot=0;bodies.forEach(function(b){tot+=b[1].length;if(tot<60000)ls(function(){fetch(url+b[0],{method:"POST",keepalive:true,headers:h,body:b[1]});});});
     e.preventDefault();e.returnValue="";
   }
 });
@@ -998,14 +1024,13 @@ function showConflict(){
 /* ---- logout / idle ---- */
 function logout(){
   status("Speichert …","busy");
-  var p=ver===savedVer?Promise.resolve():push();
-  p.then(function(){
-    if(ver!==savedVer&&!conflict){modal('<p style="margin-top:0;font-weight:700">Deine letzten Änderungen sind noch nicht gespeichert (keine Verbindung?).</p>',[{t:"Warten",ghost:true},{t:"Trotzdem abmelden",f:doLogout}]);return;}
+  Promise.all([ver===savedVer?null:push(),pushPhoto()]).then(function(){
+    if(!synced()&&!conflict){modal('<p style="margin-top:0;font-weight:700">Deine letzten Änderungen sind noch nicht gespeichert (keine Verbindung?).</p>',[{t:"Warten",ghost:true},{t:"Trotzdem abmelden",f:doLogout}]);return;}
     doLogout();
   });
 }
 function doLogout(){clearBackup();ls(function(){sessionStorage.removeItem(SK);sessionStorage.removeItem(PK+code);});code=null;location.hash="";location.reload();}
-function resetIdle(){clearTimeout(idleT);idleT=setTimeout(function(){push().then(function(){if(ver===savedVer)doLogout();});},30*60*1000);}
+function resetIdle(){clearTimeout(idleT);idleT=setTimeout(function(){Promise.all([push(),pushPhoto()]).then(function(){if(synced())doLogout();});},30*60*1000);}
 ["pointerdown","keydown","scroll"].forEach(function(ev){window.addEventListener(ev,function(){if(code)resetIdle();},{passive:true});});
 
 /* ---- login ---- */
@@ -1015,6 +1040,8 @@ function enter(r){
   var restored=false;
   if(b&&b.data&&b.rev===r.rev){S=b.data;restored=true;}else clearBackup();
   ls(function(){sessionStorage.removeItem(PK+code);});  /* left over from when the photo stayed local */
+  if(S.cv)S.cv.photo=r.photo||"";
+  savedPhoto=(S.cv&&r.photo)||"";
   ls(function(){sessionStorage.setItem(SK,code);});
   $("#login").remove();
   $("#who").textContent=r.name+(r.klasse?" · "+r.klasse:"");

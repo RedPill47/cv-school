@@ -1,0 +1,8 @@
+[Unit]
+Description=Mon CV: nightly backup and database maintenance
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/cv_school/ops/nightly.sh
